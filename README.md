@@ -25,6 +25,16 @@ ombre de Tux, animations de départ et d'arrivée.
 
 ## Lancer
 
+### Avec Visual Studio
+
+Ouvrez `TuxRacer.sln` à la racine du dépôt, puis lancez avec F5 (ou Ctrl+F5).
+TuxRacer est le seul projet de la solution, c'est donc lui qui démarre. Le jeu
+vise .NET 10, ce qui demande **Visual Studio 2026** avec la charge de travail
+« Développement .NET Desktop » (ou Rider, ou VS Code avec C# Dev Kit).
+Raylib est fourni par le paquet NuGet, que Visual Studio restaure tout seul.
+
+### En ligne de commande
+
 Il faut le [SDK .NET 10](https://dotnet.microsoft.com/download). Raylib est fourni par le
 paquet NuGet (Windows x64/x86, Linux x64, macOS x64/arm64), rien d'autre à installer.
 
