@@ -17,6 +17,7 @@ public sealed class CourseInfo
     public float Scale = 10;                   // amplitude verticale de elev.png
     public string Env = "tuxracer";
     public string Author = "";
+    public float FinishBrake = 20;             // [finish_brake] : freinage après l'arrivée
 
     public static List<CourseInfo> LoadList(string groupDir)
     {
@@ -38,6 +39,7 @@ public sealed class CourseInfo
             c.Scale = SpList.Float(dim, "scale", 10);
             c.Env = SpList.Str(dim, "env", "tuxracer");
             c.Author = SpList.Str(dim, "author", "");
+            c.FinishBrake = SpList.Float(dim, "finish_brake", 20);
             list.Add(c);
         }
         return list;
@@ -51,6 +53,8 @@ public sealed class TerrainType
     public required string TextureFile;
     public Color MapColor;   // couleur correspondante dans terrain.png
     public float Friction;
+    public float Depth;      // enfoncement dans la neige (comp_depth)
+    public string Sound = "";
 
     public static List<TerrainType> LoadList(string terrDir)
     {
@@ -64,6 +68,8 @@ public sealed class TerrainType
                 TextureFile = SpList.Str(rec, "texture"),
                 MapColor = new Color((byte)col[0], (byte)col[1], (byte)col[2], (byte)255),
                 Friction = SpList.Float(rec, "friction", 0.5f),
+                Depth = SpList.Float(rec, "depth", 0.01f),
+                Sound = SpList.Str(rec, "sound", ""),
             });
         }
         return list;
@@ -162,16 +168,78 @@ public sealed class CourseTerrain
         return Vector3.Normalize(Vector3.Cross(dx, dz));
     }
 
-    /// <summary>Altitude interpolée en (x, z) monde, pour poser la caméra.</summary>
-    public float HeightAt(float wx, float wz)
+    // ---------------------------------------------------------------
+    // Requêtes utilisées par la physique (CCourse::FindBarycentricCoords et suivantes).
+    // Chaque case de la grille est coupée en deux triangles, diagonale alternée
+    // selon la parité de (x0 + y0), exactement comme l'original et comme le maillage.
+    // ---------------------------------------------------------------
+
+    public const double NormInterpol = 0.05;
+
+    void FindBarycentric(double x, double z, out (int x, int y) i0, out (int x, int y) i1, out (int x, int y) i2,
+                         out double u, out double v)
     {
-        float fx = Math.Clamp(wx / Info.Width * (Nx - 1), 0, Nx - 1);
-        float fy = Math.Clamp(-wz / Info.Length * (Ny - 1), 0, Ny - 1);
-        int x0 = (int)fx, y0 = (int)fy;
-        int x1 = Math.Min(x0 + 1, Nx - 1), y1 = Math.Min(y0 + 1, Ny - 1);
-        float tx = fx - x0, ty = fy - y0;
-        float a = float.Lerp(Elev(x0, y0), Elev(x1, y0), tx);
-        float b = float.Lerp(Elev(x0, y1), Elev(x1, y1), tx);
-        return float.Lerp(a, b, ty);
+        double xidx = Math.Clamp(x / Info.Width * (Nx - 1.0), 0, Nx - 1);
+        double yidx = Math.Clamp(-z / Info.Length * (Ny - 1.0), 0, Ny - 1);
+        int x0 = (int)Math.Floor(xidx), x1 = (int)Math.Ceiling(xidx);
+        int y0 = (int)Math.Floor(yidx), y1 = (int)Math.Ceiling(yidx);
+        if (x0 == x1) { if (x1 < Nx - 1) x1++; else x0--; }
+        if (y0 == y1) { if (y1 < Ny - 1) y1++; else y0--; }
+
+        if ((x0 + y0) % 2 == 0)
+        {
+            if (yidx - y0 < xidx - x0) { i0 = (x0, y0); i1 = (x1, y0); i2 = (x1, y1); }
+            else { i0 = (x1, y1); i1 = (x0, y1); i2 = (x0, y0); }
+        }
+        else
+        {
+            if (yidx - y0 + xidx - x0 < 1) { i0 = (x0, y0); i1 = (x1, y0); i2 = (x0, y1); }
+            else { i0 = (x1, y1); i1 = (x0, y1); i2 = (x1, y0); }
+        }
+        double dx = i0.x - i2.x, dz = i0.y - i2.y, ex = i1.x - i2.x, ez = i1.y - i2.y;
+        double qx = xidx - i2.x, qz = yidx - i2.y;
+        double invdet = 1 / (dx * ez - dz * ex);
+        u = (qx * ez - qz * ex) * invdet;
+        v = (qz * dx - qx * dz) * invdet;
     }
+
+    /// <summary>Altitude du sol en (x, z) monde (FindYCoord).</summary>
+    public float FindY(float x, float z)
+    {
+        FindBarycentric(x, z, out var a, out var b, out var c, out double u, out double v);
+        return (float)(u * Elev(a.x, a.y) + v * Elev(b.x, b.y) + (1 - u - v) * Elev(c.x, c.y));
+    }
+
+    /// <summary>Normale du sol en (x, z), lissée sauf près des arêtes (FindCourseNormal).</summary>
+    public Vector3 FindNormal(float x, float z)
+    {
+        FindBarycentric(x, z, out var a, out var b, out var c, out double u, out double v);
+        var smooth = (float)u * Normal(a.x, a.y) + (float)v * Normal(b.x, b.y) + (float)(1 - u - v) * Normal(c.x, c.y);
+        var p0 = Vertex(a.x, a.y); var p1 = Vertex(b.x, b.y); var p2 = Vertex(c.x, c.y);
+        var tri = VecUtil.SafeNormalize(Vector3.Cross(p1 - p0, p2 - p0));
+        if (tri.Y < 0) tri = -tri;
+        double minBary = Math.Min(u, Math.Min(v, 1 - u - v));
+        float f = (float)Math.Min(minBary / NormInterpol, 1.0);
+        return VecUtil.SafeNormalize(f * tri + (1 - f) * smooth);
+    }
+
+    /// <summary>Poids de chaque type de sol au point (GetSurfaceType).</summary>
+    public void SurfaceWeights(float x, float z, double[] weights)
+    {
+        FindBarycentric(x, z, out var a, out var b, out var c, out double u, out double v);
+        Array.Clear(weights);
+        weights[Terrain[a.x + Nx * a.y]] += u;
+        weights[Terrain[b.x + Nx * b.y]] += v;
+        weights[Terrain[c.x + Nx * c.y]] += 1 - u - v;
+    }
+
+    /// <summary>Plan tangent local : normale et distance (GetLocalCoursePlane + DistanceToPlane).</summary>
+    public (Vector3 nml, float d) LocalPlane(Vector3 pt)
+    {
+        pt.Y = FindY(pt.X, pt.Z);
+        var n = FindNormal(pt.X, pt.Z);
+        return (n, -Vector3.Dot(n, pt));
+    }
+
+    public float HeightAt(float wx, float wz) => FindY(wx, wz);
 }

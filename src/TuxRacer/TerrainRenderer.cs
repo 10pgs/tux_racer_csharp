@@ -56,8 +56,9 @@ public sealed class TerrainRenderer : IDisposable
             foreach (var (x, y, min) in cells)
             {
                 // Coins : bas-gauche, bas-droite, haut-droite, haut-gauche (vu de dessus, sens trigo).
+                // La diagonale alterne selon (x + y) % 2, comme CCourse::FindBarycentricCoords.
                 Span<int> corner = [x + nx * y, x + 1 + nx * y, x + 1 + nx * (y + 1), x + nx * (y + 1)];
-                Span<int> order = [0, 1, 2, 0, 2, 3];
+                Span<int> order = (x + y) % 2 == 0 ? [0, 1, 2, 0, 2, 3] : [0, 1, 3, 1, 2, 3];
                 foreach (int k in order)
                 {
                     int i = corner[k];

@@ -22,7 +22,7 @@ public sealed class TerrainShader : IDisposable
         void main() {
             fragTexCoord = vertexTexCoord;
             fragColor = vertexColor;
-            fragNormal = normalize(mat3(matModel) * vertexNormal);
+            fragNormal = normalize(transpose(inverse(mat3(matModel))) * vertexNormal);
             fragPos = vec3(matModel * vec4(vertexPosition, 1.0));
             gl_Position = mvp * vec4(vertexPosition, 1.0);
         }
@@ -43,9 +43,11 @@ public sealed class TerrainShader : IDisposable
         uniform float fogStart;
         uniform float fogEnd;
         uniform int fogOn;
+        uniform float alphaCut;
         out vec4 finalColor;
         void main() {
             vec4 tex = texture(texture0, fragTexCoord);
+            if (tex.a < alphaCut) discard;
             vec3 n = normalize(fragNormal);
             vec3 light = lightAmb0.rgb + lightAmb1.rgb
                        + lightDiff0.rgb * max(dot(n, lightDir0), 0.0)
@@ -61,6 +63,7 @@ public sealed class TerrainShader : IDisposable
         """;
 
     public Shader Shader { get; }
+    readonly int locAlphaCut;
     readonly int locDir0, locDiff0, locAmb0, locDir1, locDiff1, locAmb1, locView, locFogCol, locFogStart, locFogEnd, locFogOn;
 
     public TerrainShader()
@@ -71,6 +74,7 @@ public sealed class TerrainShader : IDisposable
         locDir1 = L("lightDir1"); locDiff1 = L("lightDiff1"); locAmb1 = L("lightAmb1");
         locView = L("viewPos"); locFogCol = L("fogColor");
         locFogStart = L("fogStart"); locFogEnd = L("fogEnd"); locFogOn = L("fogOn");
+        locAlphaCut = L("alphaCut");
     }
 
     public void SetLighting(Lighting l)
@@ -91,6 +95,9 @@ public sealed class TerrainShader : IDisposable
         Raylib.SetShaderValue(Shader, locView, viewPos, ShaderUniformDataType.Vec3);
         Raylib.SetShaderValue(Shader, locFogOn, fogOn ? 1 : 0, ShaderUniformDataType.Int);
     }
+
+    /// <summary>Seuil de transparence : 0 pour le terrain (fondu), 0.5 pour les arbres et objets.</summary>
+    public void SetAlphaCut(float cut) => Raylib.SetShaderValue(Shader, locAlphaCut, cut, ShaderUniformDataType.Float);
 
     public void Dispose() => Raylib.UnloadShader(Shader);
 }
